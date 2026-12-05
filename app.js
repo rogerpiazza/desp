@@ -1,5 +1,5 @@
 /* Desp — orçado × realizado. Sem dependências, sem build.
- * Dados: localStorage (sempre) + Gist secreto do GitHub do usuário (opcional, sincroniza aparelhos). */
+ * Dados: localStorage (sempre) + Supabase (opcional): login por e-mail/senha e uma linha JSON por usuário em `budgets`. */
 (() => {
 'use strict';
 
@@ -52,7 +52,7 @@ const I = {
 };
 
 /* ───────────────────────── dados ───────────────────────── */
-const KEY_DATA = 'desp:data:v1', KEY_SYNC = 'desp:sync:v1', FILE = 'desp-data.json';
+const KEY_DATA = 'desp:data:v1', KEY_SB = 'desp:sb:v1', KEY_SKIP = 'desp:skip-login';
 const PALETTE = ['#6366f1', '#14b8a6', '#f59e0b', '#0ea5e9', '#ef4444', '#8b5cf6', '#ec4899', '#f97316', '#475569', '#10b981'];
 const DEFAULT_CATS = [
   ['moradia', 'Moradia', '🏠', '#6366f1'], ['consumo', 'Contas de consumo', '💡', '#14b8a6'],
@@ -236,10 +236,10 @@ function toast(msg, { undo, ms = 6000 } = {}) {
 function bar(p, cls = '') { return `<div class="progress ${cls}"><span style="width:${Math.min(Math.max(p, 0), 100)}%"></span></div>`; }
 
 function pillHTML() {
-  const { status } = S.sync;
-  const map = { off: ['off', 'Só neste aparelho'], ok: ['ok', 'Sincronizado'], busy: ['busy', 'Sincronizando…'], err: ['err', 'Erro ao sincronizar'], offline: ['err', 'Sem conexão'] };
-  const [cls, txt] = map[status] || map.off;
-  return `<button class="pill ${cls}" data-act="settings" title="Sincronização"><span class="dot"></span><span class="txt">${txt}</span></button>`;
+  const status = !sbEnabled ? 'off' : !session ? 'login' : S.sync.status;
+  const map = { off: ['off', 'Só neste aparelho', 'Local'], login: ['off', 'Entrar para sincronizar', 'Entrar'], ok: ['ok', 'Sincronizado', 'Em dia'], busy: ['busy', 'Sincronizando…', 'Sincr…'], err: ['err', 'Erro ao sincronizar', 'Erro'], offline: ['err', 'Sem conexão', 'Offline'] };
+  const [cls, txt, short] = map[status] || map.off;
+  return `<button class="pill ${cls}" data-act="settings" title="Sincronização"><span class="dot"></span><span class="txt">${txt}</span><span class="txt-s">${short}</span></button>`;
 }
 function updatePill() { const el = $('.pill'); if (el) el.outerHTML = pillHTML(); }
 
@@ -402,7 +402,7 @@ function editPlanned(id) {
 }
 
 /* ───────────────────────── sheet: conta / configurações ───────────────────────── */
-function closeSheet() { S.sheet = null; $('#sheet-root').innerHTML = ''; document.body.style.overflow = ''; if (S.dirty) render(); }
+function closeSheet() { if (S.sheet?.type === 'settings' && sbEnabled && !session) { try { localStorage.setItem(KEY_SKIP, '1'); } catch (e) { /* ignore */ } } S.sheet = null; $('#sheet-root').innerHTML = ''; document.body.style.overflow = ''; if (S.dirty) render(); }
 function openSheet(sh) { S.sheet = sh; renderSheet(); document.body.style.overflow = 'hidden'; }
 
 function summaryHTML(it) {
@@ -492,113 +492,130 @@ function fmtAgo(ts) {
   return s < 10 ? 'agora' : s < 60 ? `há ${s}s` : s < 3600 ? `há ${Math.round(s / 60)} min` : `às ${new Date(ts).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}`;
 }
 function settingsHTML(msg = '') {
-  const cfg = syncCfg, st = S.sync;
-  const stateTxt = { ok: `Sincronizado ${fmtAgo(st.at)}`, busy: 'Sincronizando…', err: st.err || 'Erro ao sincronizar', offline: 'Sem conexão — as alterações ficam salvas no aparelho e sobem quando voltar.' }[st.status] || '';
-  const syncBlock = cfg ? `
-    <div class="sync-state ${st.status === 'ok' ? 'ok' : st.status === 'busy' ? 'busy' : 'err'}"><i></i><span>${esc(stateTxt)}</span></div>
-    <div class="kv"><button class="btn" data-act="sync-now">Sincronizar agora</button><button class="btn" data-act="copy-link">Copiar link p/ outro aparelho</button><button class="btn danger" data-act="disconnect">Desconectar</button></div>
-    <p class="note-box">Para usar no celular: abra o link copiado nele (ou cole o mesmo token). O link contém seu token — envie só para você mesmo.</p>`
-    : `<ol class="steps"><li><a href="https://github.com/settings/tokens/new?scopes=gist&description=Desp%20(sincroniza%C3%A7%C3%A3o)" target="_blank" rel="noopener">Gere um token clássico no GitHub</a> — já vem só com a permissão <b>gist</b>. Em “Expiration” escolha <b>No expiration</b>.</li><li>Cole o token abaixo. Seus dados vão para um <b>Gist secreto</b> da sua conta (não para este repositório público).</li></ol>
-    <form data-form="connect" class="row-inline"><input type="password" name="token" placeholder="ghp_…" autocomplete="off" aria-label="Token do GitHub" required><button class="btn primary" type="submit">Conectar</button></form>
-    ${st.err ? `<p class="err-text">${esc(st.err)}</p>` : ''}`;
+  const st = S.sync;
+  let block;
+  if (!sbEnabled) {
+    block = '<p class="note-box" style="margin-top:0">A sincronização com o Supabase ainda não foi configurada neste site. Por enquanto os dados ficam só neste aparelho — use o backup abaixo para não perdê-los.</p>';
+  } else if (!session) {
+    block = `<p class="muted" style="margin-bottom:12px">Entre com seu e-mail e senha para manter celular e computador iguais.</p>
+      <form data-form="login" class="login">
+        <div class="fld"><label for="lg-email">E-mail</label><input id="lg-email" type="email" name="email" value="${esc(S.lastEmail || '')}" autocomplete="username" inputmode="email" autocapitalize="off" autocorrect="off" spellcheck="false" required></div>
+        <div class="fld"><label for="lg-pass">Senha</label><input id="lg-pass" type="password" name="password" autocomplete="current-password" required></div>
+        <button class="btn primary wide" type="submit">Entrar</button>
+      </form>${S.authErr ? `<p class="err-text">${esc(S.authErr)}</p>` : ''}`;
+  } else {
+    const stateTxt = { ok: `Sincronizado ${fmtAgo(st.at)}`, busy: 'Sincronizando…', err: st.err || 'Erro ao sincronizar', offline: 'Sem conexão — as alterações ficam salvas no aparelho e sobem quando voltar.' }[st.status] || 'Aguardando sincronização';
+    block = `<div class="sync-state ${st.status === 'ok' ? 'ok' : st.status === 'busy' ? 'busy' : 'err'}"><i></i><span>${esc(stateTxt)}</span></div>
+      <p class="muted">Conectado como <b>${esc(session.user.email)}</b></p>
+      <div class="kv"><button class="btn" data-act="sync-now">Sincronizar agora</button><button class="btn danger" data-act="logout">Sair</button></div>`;
+  }
   return `<div class="overlay" data-act="overlay"><div class="sheet" role="dialog" aria-modal="true" aria-labelledby="sh-title">
     <div class="sh-head"><div><div class="eyebrow">Configurações</div><h2 id="sh-title">Sincronização e backup</h2></div><button class="icon-btn" data-act="close" aria-label="Fechar">${I.x}</button></div>
-    <div class="sh-sec"><h3>Sincronizar celular e computador</h3>${syncBlock}${msg ? `<p class="ok-text">${esc(msg)}</p>` : ''}</div>
+    <div class="sh-sec"><h3>Sincronizar celular e computador</h3>${block}${msg ? `<p class="ok-text">${esc(msg)}</p>` : ''}</div>
     <div class="sh-sec"><h3>Backup</h3><div class="kv" style="margin-top:0"><button class="btn" data-act="export">Exportar backup (.json)</button><button class="btn" data-act="import">Importar backup</button><input type="file" id="import-file" accept="application/json,.json" hidden></div></div>
-    <div class="sh-foot"><span class="muted">Dados salvos neste aparelho${syncCfg ? ' e no seu Gist' : ''}.</span><button class="btn primary" data-act="close">Fechar</button></div></div></div>`;
+    <div class="sh-foot"><span class="muted">Dados salvos neste aparelho${canSync() ? ' e no Supabase' : ''}.</span><button class="btn primary" data-act="close">Fechar</button></div></div></div>`;
 }
 
-/* ───────────────────────── sincronização (Gist) ───────────────────────── */
-let syncCfg = (() => { try { return JSON.parse(localStorage.getItem(KEY_SYNC)) || null; } catch (e) { return null; } })();
-const saveCfg = () => { try { syncCfg ? localStorage.setItem(KEY_SYNC, JSON.stringify(syncCfg)) : localStorage.removeItem(KEY_SYNC); } catch (e) { /* ignore */ } };
+/* ───────────────────────── sincronização (Supabase: login + tabela `budgets`) ───────────────────────── */
+const CFG = window.DESP_CONFIG || {};
+const SB_URL = String(CFG.supabaseUrl || '').trim().replace(/\/+$/, '');
+const SB_KEY = String(CFG.supabaseAnonKey || '').trim();
+const sbEnabled = /^https:\/\//.test(SB_URL) && !!SB_KEY;
+let session = (() => { try { return JSON.parse(localStorage.getItem(KEY_SB)) || null; } catch (e) { return null; } })();
+const saveSession = () => { try { session ? localStorage.setItem(KEY_SB, JSON.stringify(session)) : localStorage.removeItem(KEY_SB); } catch (e) { /* ignore */ } };
+const canSync = () => sbEnabled && !!session;
 let syncBusy = false, syncAgain = false, pushTimer = null;
 
 class SyncError extends Error { constructor(kind, msg) { super(msg); this.kind = kind; } }
-async function gh(path, opts = {}) {
+
+async function authCall(path, body) {
+  try {
+    return await fetch(`${SB_URL}/auth/v1/${path}`, { method: 'POST', cache: 'no-store', headers: { apikey: SB_KEY, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  } catch (e) { throw new SyncError('offline', 'Sem conexão'); }
+}
+function adoptSession(j) {
+  session = { access_token: j.access_token, refresh_token: j.refresh_token, expires_at: j.expires_at || Math.floor(now() / 1000) + (j.expires_in || 3600), user: { id: j.user.id, email: j.user.email } };
+  saveSession();
+}
+async function login(email, password) {
+  const r = await authCall('token?grant_type=password', { email, password });
+  if (r.status === 429) throw new SyncError('rate', 'Muitas tentativas. Aguarde um pouco e tente de novo.');
+  if (r.status === 400 || r.status === 401) {
+    const j = await r.json().catch(() => ({}));
+    throw new SyncError('auth', j.error_code === 'email_not_confirmed' ? 'E-mail ainda não confirmado no Supabase.' : 'E-mail ou senha incorretos.');
+  }
+  if (!r.ok) throw new SyncError('http', `Erro ao entrar (${r.status}).`);
+  adoptSession(await r.json());
+}
+async function ensureToken(force = false) {
+  if (!session) throw new SyncError('auth', 'Entre para sincronizar.');
+  if (!force && session.expires_at - 60 > now() / 1000) return;
+  const r = await authCall('token?grant_type=refresh_token', { refresh_token: session.refresh_token });
+  if (r.status >= 400 && r.status < 500) { session = null; saveSession(); throw new SyncError('auth', 'Sessão expirada. Entre de novo.'); }
+  if (!r.ok) throw new SyncError('http', `Erro de sessão (${r.status}).`);
+  adoptSession(await r.json());
+}
+async function rest(path, opts = {}, retry = true) {
+  await ensureToken();
   let r;
   try {
-    r = await fetch('https://api.github.com' + path, {
-      ...opts, cache: 'no-store',
-      headers: { Accept: 'application/vnd.github+json', Authorization: 'Bearer ' + syncCfg.token, ...(opts.body ? { 'Content-Type': 'application/json' } : {}) },
-    });
+    r = await fetch(`${SB_URL}/rest/v1/${path}`, { ...opts, cache: 'no-store', headers: { apikey: SB_KEY, Authorization: 'Bearer ' + session.access_token, 'Content-Type': 'application/json', ...opts.headers } });
   } catch (e) { throw new SyncError('offline', 'Sem conexão'); }
-  if (r.status === 401) throw new SyncError('auth', 'Token inválido ou expirado. Gere um novo e conecte de novo.');
-  if (r.status === 403 && r.headers.get('x-ratelimit-remaining') === '0') throw new SyncError('rate', 'Limite do GitHub atingido. Tente de novo em alguns minutos.');
-  if (r.status === 403) throw new SyncError('auth', 'Sem permissão. O token precisa da permissão “gist”.');
+  if (r.status === 401 && retry) { await ensureToken(true); return rest(path, opts, false); }
+  if (r.status === 401) { session = null; saveSession(); throw new SyncError('auth', 'Sessão expirada. Entre de novo.'); }
   return r;
 }
-async function findGist() {
-  const found = [];
-  for (let page = 1; page <= 5; page++) {
-    const r = await gh(`/gists?per_page=100&page=${page}`);
-    if (!r.ok) throw new SyncError('http', `Erro do GitHub (${r.status})`);
-    const list = await r.json();
-    for (const g of list) if (g.files && g.files[FILE]) found.push(g);
-    if (list.length < 100) break;
+function httpErr(r) {
+  if (r.status === 404) return new SyncError('http', 'Tabela “budgets” não encontrada no Supabase. Rode o SQL de supabase/setup.sql.');
+  if (r.status === 403) return new SyncError('http', 'Sem permissão na tabela. Rode o SQL de supabase/setup.sql.');
+  return new SyncError('http', `Erro do Supabase (${r.status}).`);
+}
+/* um ciclo: baixa → mescla → grava com trava otimista (version). Se outro aparelho gravou no meio, repete. */
+async function syncOnce() {
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const r = await rest('budgets?select=data,version&limit=1');
+    if (!r.ok) throw httpErr(r);
+    const row = (await r.json())[0] || null;
+    const remote = row ? normalize(row.data) : null;
+    const merged = remote ? mergeDocs(doc, remote) : doc, mStr = canon(merged);
+    if (mStr !== canon(doc)) { doc = merged; saveLocal(); render(); }
+    if (row && mStr === canon(remote)) return;
+    const data = JSON.parse(mStr), rep = { Prefer: 'return=representation' };
+    const w = row
+      ? await rest(`budgets?user_id=eq.${session.user.id}&version=eq.${row.version}`, { method: 'PATCH', headers: rep, body: JSON.stringify({ data, version: row.version + 1 }) })
+      : await rest('budgets', { method: 'POST', headers: rep, body: JSON.stringify({ user_id: session.user.id, data, version: 1 }) });
+    if (w.status === 409) continue;
+    if (!w.ok) throw httpErr(w);
+    if (row && !(await w.json()).length) continue;
+    return;
   }
-  found.sort((a, b) => new Date(a.created_at) - new Date(b.created_at));
-  return found[0]?.id || null;
-}
-async function fetchRemote() {
-  const r = await gh(`/gists/${syncCfg.gistId}`);
-  if (r.status === 404) { syncCfg.gistId = null; saveCfg(); return { missing: true }; }
-  if (!r.ok) throw new SyncError('http', `Erro do GitHub (${r.status})`);
-  const j = await r.json(), f = j.files && j.files[FILE];
-  if (!f) return { doc: null };
-  let text = f.content;
-  if (f.truncated) { try { text = await (await fetch(f.raw_url, { cache: 'no-store' })).text(); } catch (e) { throw new SyncError('offline', 'Sem conexão'); } }
-  try { return { doc: normalize(JSON.parse(text)) }; } catch (e) { throw new SyncError('http', 'Arquivo no Gist está corrompido.'); }
-}
-async function pushRemote(str) {
-  const r = await gh(`/gists/${syncCfg.gistId}`, { method: 'PATCH', body: JSON.stringify({ files: { [FILE]: { content: str } } }) });
-  if (!r.ok) throw new SyncError('http', `Erro ao salvar no GitHub (${r.status})`);
-}
-async function createGist() {
-  const r = await gh('/gists', { method: 'POST', body: JSON.stringify({ description: 'Desp — dados do orçamento (não apague)', public: false, files: { [FILE]: { content: canon(doc) } } }) });
-  if (!r.ok) throw new SyncError('http', r.status === 404 ? 'Sem permissão. O token precisa da permissão “gist”.' : `Erro ao criar Gist (${r.status})`);
-  syncCfg.gistId = (await r.json()).id; saveCfg();
+  throw new SyncError('http', 'Conflito ao sincronizar. Tente de novo.');
 }
 function setSync(status, err = null) {
   S.sync = { status, err, at: status === 'ok' ? now() : S.sync.at };
   updatePill();
-  if (S.sheet?.type === 'settings' && !(status === 'busy' && $('[data-form=connect]'))) $('#sheet-root').innerHTML = settingsHTML();
+  if (S.sheet?.type === 'settings' && !(status === 'busy' && $('[data-form=login]'))) $('#sheet-root').innerHTML = settingsHTML();
 }
 async function syncNow() {
-  if (!syncCfg) return;
+  if (!canSync()) return;
   if (syncBusy) { syncAgain = true; return; }
   syncBusy = true; setSync('busy');
   try {
-    if (!syncCfg.gistId) { syncCfg.gistId = await findGist(); saveCfg(); }
-    let remote = null;
-    if (syncCfg.gistId) { const r = await fetchRemote(); if (r.missing) { syncCfg.gistId = await findGist(); saveCfg(); if (syncCfg.gistId) remote = (await fetchRemote()).doc; } else remote = r.doc; }
-    if (!syncCfg.gistId) { await createGist(); }
-    else {
-      const merged = remote ? mergeDocs(doc, remote) : doc, mStr = canon(merged);
-      if (mStr !== canon(doc)) { doc = merged; saveLocal(); render(); }
-      if (!remote || mStr !== canon(remote)) await pushRemote(mStr);
-    }
+    await syncOnce();
     setSync('ok');
   } catch (e) {
-    if (e instanceof SyncError) setSync(e.kind === 'offline' ? 'offline' : 'err', e.message);
-    else { console.error(e); setSync('err', 'Erro inesperado ao sincronizar.'); }
+    if (e instanceof SyncError) {
+      if (e.kind === 'auth') { S.authErr = e.message; if (!S.sheet) toast(`${e.message} Toque em “Entrar para sincronizar”.`, { ms: 8000 }); }
+      setSync(e.kind === 'offline' ? 'offline' : 'err', e.message);
+    } else { console.error(e); setSync('err', 'Erro inesperado ao sincronizar.'); }
   } finally {
     syncBusy = false;
     if (syncAgain) { syncAgain = false; schedulePush(400); }
   }
 }
 function schedulePush(ms = 1500) {
-  if (!syncCfg) return;
+  if (!canSync()) return;
   clearTimeout(pushTimer); pushTimer = setTimeout(syncNow, ms);
-}
-function consumeHash() {
-  const m = location.hash.match(/^#sync=(.+)$/);
-  if (!m) return false;
-  try {
-    const o = JSON.parse(atob(decodeURIComponent(m[1])));
-    if (o.t) { syncCfg = { token: String(o.t), gistId: o.g || null }; saveCfg(); history.replaceState(null, '', location.pathname + location.search); return true; }
-  } catch (e) { /* link inválido */ }
-  history.replaceState(null, '', location.pathname + location.search);
-  return false;
 }
 
 /* ───────────────────────── eventos ───────────────────────── */
@@ -645,10 +662,11 @@ document.addEventListener('click', async e => {
     case 'template': applyTemplate(k); render(); toast('Contas comuns adicionadas — toque em cada valor para ajustar. Enter passa para a próxima.', { ms: 7000 }); break;
     case 'settings': openSheet({ type: 'settings' }); break;
     case 'sync-now': syncNow(); break;
-    case 'disconnect': syncCfg = null; saveCfg(); S.sync = { status: 'off', at: null, err: null }; updatePill(); $('#sheet-root').innerHTML = settingsHTML('Desconectado. Os dados continuam neste aparelho.'); break;
-    case 'copy-link': {
-      const link = `${location.origin}${location.pathname}#sync=${encodeURIComponent(btoa(JSON.stringify({ t: syncCfg.token, g: syncCfg.gistId })))}`;
-      try { await navigator.clipboard.writeText(link); toast('Link copiado'); } catch (err) { window.prompt('Copie este link:', link); }
+    case 'logout': {
+      const tok = session?.access_token;
+      if (tok) fetch(`${SB_URL}/auth/v1/logout`, { method: 'POST', headers: { apikey: SB_KEY, Authorization: 'Bearer ' + tok } }).catch(() => {});
+      session = null; saveSession(); S.sync = { status: 'off', at: null, err: null }; S.authErr = null; updatePill();
+      $('#sheet-root').innerHTML = settingsHTML('Você saiu. Os dados continuam neste aparelho.');
       break;
     }
     case 'export': download(`desp-backup-${isoDay(new Date())}.json`, JSON.stringify(doc, null, 1)); break;
@@ -666,13 +684,17 @@ document.addEventListener('submit', async e => {
     addEntry(S.key, it, { amount, date: f.date.value || defaultDate(S.key, it), note: f.note.value.trim() });
     refreshSheetParts(it); render();
     f.amount.value = ''; f.note.value = ''; f.amount.style.borderColor = ''; f.amount.focus();
-  } else if (f.dataset.form === 'connect') {
-    const token = f.token.value.trim();
-    if (token.startsWith('github_pat_')) { S.sync.err = 'Tokens “fine-grained” não suportam Gist. Gere um token clássico pelo link acima.'; $('#sheet-root').innerHTML = settingsHTML(); return; }
-    syncCfg = { token, gistId: null }; saveCfg(); S.sync = { status: 'busy', at: null, err: null };
-    await syncNow();
-    if (S.sync.status === 'ok') $('#sheet-root').innerHTML = settingsHTML('Conectado! Seus dados já estão sincronizados.');
-    else if (S.sync.status === 'err' && /Token|permiss/.test(S.sync.err || '')) { const m = S.sync.err; syncCfg = null; saveCfg(); S.sync = { status: 'off', at: null, err: m }; updatePill(); $('#sheet-root').innerHTML = settingsHTML(); }
+  } else if (f.dataset.form === 'login') {
+    const btn = f.querySelector('button[type=submit]'); btn.disabled = true; btn.textContent = 'Entrando…';
+    S.lastEmail = f.email.value.trim();
+    try {
+      await login(S.lastEmail, f.password.value);
+      S.authErr = null; await syncNow();
+      $('#sheet-root').innerHTML = settingsHTML(S.sync.status === 'ok' ? 'Conectado! Seus dados estão sincronizados.' : '');
+    } catch (err) {
+      S.authErr = err instanceof SyncError ? err.message : 'Não foi possível entrar.';
+      $('#sheet-root').innerHTML = settingsHTML();
+    }
   }
 });
 
@@ -725,12 +747,13 @@ function autoCopyCurrent() {
 }
 
 function boot() {
-  consumeHash();
+  try { localStorage.removeItem('desp:sync:v1'); } catch (e) { /* legado (Gist) */ }
   render();
-  if (syncCfg) syncNow().finally(autoCopyCurrent); else autoCopyCurrent();
+  if (canSync()) syncNow().finally(autoCopyCurrent); else autoCopyCurrent();
+  if (sbEnabled && !session && !localStorage.getItem(KEY_SKIP)) setTimeout(() => !S.sheet && openSheet({ type: 'settings' }), 350);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) syncNow(); });
   window.addEventListener('online', () => syncNow());
-  window.addEventListener('offline', () => { if (syncCfg) setSync('offline', 'Sem conexão'); });
+  window.addEventListener('offline', () => { if (canSync()) setSync('offline', 'Sem conexão'); });
   setInterval(() => { if (!document.hidden && !S.editing) syncNow(); }, 60000);
   if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(() => {});
 }

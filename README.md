@@ -1,21 +1,26 @@
 # desp · Orçado × Realizado
 
-Site de controle de despesas mensais: você cadastra receitas e contas fixas com o valor **orçado** e vai lançando o **realizado** durante o mês.
+Site de controle de despesas mensais: cadastre receitas e contas fixas com o valor **orçado** e vá lançando o **realizado** durante o mês.
 
-- HTML/CSS/JS puro, sem build e sem dependências — funciona direto no GitHub Pages.
-- Dados ficam no navegador (`localStorage`); opcionalmente sincronizam entre aparelhos via **Gist secreto** da sua conta GitHub.
-- Instalável no celular (PWA) e funciona offline.
+- HTML/CSS/JS puro, sem build e sem dependências — roda direto no GitHub Pages.
+- Funciona no navegador do celular (e instala como app: *Adicionar à tela inicial*), inclusive offline.
+- Os dados ficam no aparelho e, com o Supabase configurado, sincronizam entre celular e PC com login por e-mail/senha.
 
-## Publicar no GitHub Pages
-Settings → Pages → *Build and deployment* → Source: **Deploy from a branch** → escolha a branch e a pasta **/ (root)** → Save.
-O site fica em `https://<usuario>.github.io/desp/`.
+## Publicar (GitHub Pages)
+Settings → Pages → Source: **Deploy from a branch** → `main` / `/ (root)`.
 
-## Sincronizar celular e PC
-1. No app: ⚙ → *Gere um token clássico no GitHub* (link já vem só com a permissão `gist`; escolha *No expiration*).
-2. Cole o token e clique em **Conectar**. Os dados vão para um Gist secreto (`desp-data.json`).
-3. No outro aparelho: ⚙ → **Copiar link p/ outro aparelho** e abra o link nele. O link contém o token — envie só para você.
+## Ligar o Supabase (uma vez)
+1. Crie um projeto grátis em [supabase.com](https://supabase.com).
+2. **SQL Editor** → cole o conteúdo de [`supabase/setup.sql`](supabase/setup.sql) → **Run**. Cria a tabela `budgets` com RLS (cada usuário só enxerga a própria linha).
+3. **Authentication → Users → Add user → Create new user**: informe e-mail e senha e marque **Auto Confirm User**.
+4. **Authentication → Sign In / Providers**: desligue **Allow new users to sign up** (ninguém além de você consegue criar conta).
+5. **Project Settings → API**: copie a **Project URL** e a chave **anon / publishable** para [`config.js`](config.js) e faça commit.
+   A anon key é pública por design; quem protege os dados é o login + RLS. **Nunca** use a chave `service_role`/`secret`.
 
-A mesclagem é automática (por conta e por lançamento), então editar em dois aparelhos não perde dados.
+Depois é só abrir o site em cada aparelho e entrar com o e-mail e a senha.
+
+### Como a sincronização funciona
+Cada usuário tem uma linha em `budgets` com o orçamento inteiro em `data` (jsonb) e um `version`. O app baixa, **mescla por conta e por lançamento** (o mais recente vence, exclusões são preservadas) e grava com trava otimista (`version`). Editar em dois aparelhos ao mesmo tempo não perde dados, e a mescla roda de novo se houver conflito.
 
 ## Backup
 ⚙ → *Exportar backup* gera um `.json`; *Importar backup* mescla um arquivo no que já existe.
