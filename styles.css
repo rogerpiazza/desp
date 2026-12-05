@@ -18,6 +18,7 @@
   --shadow: 0 1px 2px rgba(15, 23, 42, .04), 0 6px 20px rgba(15, 23, 42, .06);
   --ring: 0 0 0 3px rgba(37, 99, 235, .28);
   --hero: linear-gradient(135deg, #0f766e 0%, #0e7490 45%, #2563eb 100%);
+  --statusbar: #0f766e;
   color-scheme: light;
 }
 @media (prefers-color-scheme: dark) {
@@ -36,6 +37,7 @@
     --warn-bg: rgba(251, 191, 36, .14);
     --shadow: 0 1px 2px rgba(0, 0, 0, .3), 0 6px 20px rgba(0, 0, 0, .25);
     --hero: linear-gradient(135deg, #0b524d 0%, #0b5f78 45%, #1d4ed8 100%);
+    --statusbar: #0b524d;
     color-scheme: dark;
   }
 }
@@ -55,6 +57,8 @@ button, input, select { font: inherit; color: inherit; }
 button { cursor: pointer; background: none; border: 0; padding: 0; text-align: inherit; }
 button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible { outline: none; box-shadow: var(--ring); }
 h1, h2, h3, p { margin: 0; }
+/* App instalado no iPhone: a barra de status é translúcida; este bloco evita relógio branco sobre fundo claro ao rolar. */
+body::before { content: ''; position: fixed; top: 0; left: 0; right: 0; height: env(safe-area-inset-top, 0px); background: var(--statusbar); z-index: 40; pointer-events: none; }
 .num, .amt, .big, .mid, .stat b { font-variant-numeric: tabular-nums; }
 .wrap { max-width: 1120px; margin: 0 auto; padding: 0 20px; }
 
