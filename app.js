@@ -62,15 +62,6 @@ const DEFAULT_CATS = [
   ['cartao', 'Cartão e dívidas', '💳', '#475569'], ['outros', 'Outros', '📦', '#94a3b8'],
 ].map(([id, name, icon, color], order) => ({ id, name, icon, color, order, u: 0 }));
 
-const TEMPLATE = [
-  ['i', 'Salário', null, 5], ['e', 'Aluguel / Financiamento', 'moradia', 5], ['e', 'Condomínio', 'moradia', 10],
-  ['e', 'Energia', 'consumo', 12], ['e', 'Água', 'consumo', 15], ['e', 'Internet', 'consumo', 10], ['e', 'Celular', 'consumo', 20],
-  ['e', 'Mercado', 'alimentacao', null], ['e', 'Restaurantes e delivery', 'alimentacao', null],
-  ['e', 'Combustível', 'transporte', null], ['e', 'Transporte por app / público', 'transporte', null],
-  ['e', 'Plano de saúde', 'saude', 8], ['e', 'Farmácia', 'saude', null],
-  ['e', 'Streaming', 'assinaturas', 18], ['e', 'Passeios e saídas', 'lazer', null], ['e', 'Cartão de crédito', 'cartao', 10],
-];
-
 const freshDoc = () => ({ v: 1, cats: DEFAULT_CATS.map(c => ({ ...c })), months: {} });
 function normalize(d) {
   d = d && typeof d === 'object' ? d : {};
@@ -214,10 +205,14 @@ function copyMonth(from, to) {
   }
   persist(); return made;
 }
-function applyTemplate(k) {
-  const m = ensureMonth(k); m.started = true;
-  for (const [kind, name, cat, day] of TEMPLATE) m.items.push({ id: uid(), kind, name, cat, planned: 0, day, paid: false, entries: [], u: now() });
-  persist();
+function clearItems(keys) {
+  const hit = [];
+  for (const k of keys) {
+    const m = doc.months[k]; if (!m) continue;
+    for (const it of m.items) if (!it.del) { it.del = true; it.u = now(); hit.push(it); }
+    m.started = true;
+  }
+  persist(); return hit;
 }
 
 /* ───────────────────────── estado de UI ───────────────────────── */
@@ -348,7 +343,7 @@ function emptyMonthHTML(k) {
   }
   return `<div class="card empty"><div class="ill">🧾</div><h2>Monte seu orçamento de ${name}</h2>
     <p>Cadastre receitas e contas fixas com o valor previsto. Durante o mês, lance o realizado em cada uma. Os próximos meses nascem copiados deste.</p>
-    <div class="acts"><button class="btn primary" data-act="template">Usar contas comuns como modelo</button><button class="btn" data-act="new" data-kind="i">Adicionar receita</button><button class="btn" data-act="new" data-kind="e">Adicionar conta</button></div></div>`;
+    <div class="acts"><button class="btn primary" data-act="new" data-kind="e">${I.plus}Adicionar conta</button><button class="btn" data-act="new" data-kind="i">Adicionar receita</button></div></div>`;
 }
 
 function render() {
@@ -359,7 +354,7 @@ function render() {
   const body = empty ? emptyMonthHTML(k) : `<div class="cols"><section>
       <div class="toolbar"><div class="seg" role="tablist"><button role="tab" class="${S.tab === 'e' ? 'on' : ''}" data-act="tab" data-tab="e">Despesas <em>${ne}</em></button><button role="tab" class="${S.tab === 'i' ? 'on' : ''}" data-act="tab" data-tab="i">Receitas <em>${ni}</em></button></div>
       <button class="btn primary" data-act="new">${I.plus}${S.tab === 'i' ? 'Nova receita' : 'Nova conta'}</button></div>
-      ${listHTML(k)}</section><aside class="side">${donutHTML(k)}${upcomingHTML(k)}</aside></div>`;
+      ${listHTML(k)}${items(k).length ? `<button class="linkbtn" data-act="clear" data-scope="month">Limpar este mês</button>` : ''}</section><aside class="side">${donutHTML(k)}${upcomingHTML(k)}</aside></div>`;
   $('#app').innerHTML = headerHTML(k, t) + `<div class="wrap main">${statsHTML(t)}${empty ? '<div style="margin-top:22px">' + body + '</div>' : body}</div>` +
     (empty ? '' : `<button class="fab" data-act="new" aria-label="Adicionar">${I.plus}</button>`) +
     (storageOk ? '' : '<div class="wrap"><p class="err-text">Seu navegador está bloqueando o armazenamento local. Ative o armazenamento ou conecte a sincronização para não perder dados.</p></div>');
@@ -512,6 +507,9 @@ function settingsHTML(msg = '') {
   return `<div class="overlay" data-act="overlay"><div class="sheet" role="dialog" aria-modal="true" aria-labelledby="sh-title">
     <div class="sh-head"><div><div class="eyebrow">Configurações</div><h2 id="sh-title">Sincronização e backup</h2></div><button class="icon-btn" data-act="close" aria-label="Fechar">${I.x}</button></div>
     <div class="sh-sec"><h3>Sincronizar celular e computador</h3>${block}${msg ? `<p class="ok-text">${esc(msg)}</p>` : ''}</div>
+    <div class="sh-sec"><h3>Limpar dados</h3>
+      <div class="kv" style="margin-top:0"><button class="btn danger" data-act="clear" data-scope="month" ${items(S.key).length ? '' : 'disabled'}>Limpar ${monthName(S.key).name} (${items(S.key).length})</button><button class="btn danger" data-act="clear" data-scope="all" ${Object.keys(doc.months).some(m => items(m).length) ? '' : 'disabled'}>Apagar tudo</button></div>
+      <p class="muted" style="margin-top:8px">Apaga contas e lançamentos${canSync() ? ' também nos outros aparelhos' : ''}. Você pode desfazer logo depois.</p></div>
     <div class="sh-sec"><h3>Backup</h3><div class="kv" style="margin-top:0"><button class="btn" data-act="export">Exportar backup (.json)</button><button class="btn" data-act="import">Importar backup</button><input type="file" id="import-file" accept="application/json,.json" hidden></div></div>
     <div class="sh-foot"><span class="muted">Dados salvos neste aparelho${canSync() ? ' e no Supabase' : ''}.</span><button class="btn primary" data-act="close">Fechar</button></div></div></div>`;
 }
@@ -658,8 +656,19 @@ document.addEventListener('click', async e => {
       toast(`${made.length} itens copiados de ${monthName(el.dataset.from).name}`, { undo: () => { for (const c of made) { c.del = true; c.u = now(); } persist(); render(); } });
       break;
     }
+    case 'clear': {
+      if (el.dataset.armed !== '1') { // confirmação em 2 toques
+        el.dataset.armed = '1'; el.dataset.orig = el.textContent; el.textContent = 'Toque de novo para apagar';
+        setTimeout(() => { if (el.isConnected) { el.dataset.armed = ''; el.textContent = el.dataset.orig; } }, 4000);
+        break;
+      }
+      const hit = clearItems(el.dataset.scope === 'all' ? Object.keys(doc.months) : [k]);
+      render();
+      if (S.sheet?.type === 'settings') $('#sheet-root').innerHTML = settingsHTML();
+      toast(`${hit.length} ${hit.length === 1 ? 'item apagado' : 'itens apagados'}`, { undo: () => { for (const it of hit) { it.del = false; it.u = now(); } persist(); render(); if (S.sheet?.type === 'settings') $('#sheet-root').innerHTML = settingsHTML(); }, ms: 10000 });
+      break;
+    }
     case 'blank': ensureMonth(k).started = true; persist(); render(); break;
-    case 'template': applyTemplate(k); render(); toast('Contas comuns adicionadas — toque em cada valor para ajustar. Enter passa para a próxima.', { ms: 7000 }); break;
     case 'settings': openSheet({ type: 'settings' }); break;
     case 'sync-now': syncNow(); break;
     case 'logout': {
@@ -737,19 +746,10 @@ document.addEventListener('keydown', e => {
 });
 
 /* ───────────────────────── boot ───────────────────────── */
-function autoCopyCurrent() {
-  const k = curKey();
-  if (doc.months[k]?.started || items(k).length) return;
-  const src = sourceMonth(k); if (!src) return;
-  const made = copyMonth(src, k);
-  if (S.key === k) render();
-  toast(`${monthName(k).name} criado a partir de ${monthName(src).name}. Ajuste os valores e vá lançando.`, { undo: () => { for (const c of made) { c.del = true; c.u = now(); } persist(); render(); }, ms: 8000 });
-}
-
 function boot() {
   try { localStorage.removeItem('desp:sync:v1'); } catch (e) { /* legado (Gist) */ }
   render();
-  if (canSync()) syncNow().finally(autoCopyCurrent); else autoCopyCurrent();
+  syncNow();
   if (sbEnabled && !session && !localStorage.getItem(KEY_SKIP)) setTimeout(() => !S.sheet && openSheet({ type: 'settings' }), 350);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) syncNow(); });
   window.addEventListener('online', () => syncNow());
