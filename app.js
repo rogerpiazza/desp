@@ -187,9 +187,23 @@ function setPaid(k, it, v) {
   persist();
 }
 function addEntry(k, it, { amount, date, note }) {
+  for (const e of it.entries) if (e.auto && !e.del) { e.del = true; e.u = now(); } // o valor real substitui o lançamento automático do "pago"
   it.entries.push({ id: uid(), amount, date, note: note || '', u: now() });
-  if (!it.paid && it.planned > 0 && actual(it) >= it.planned) { it.paid = true; it.u = now(); }
+  if (!it.paid && (it.planned <= 0 || actual(it) >= it.planned)) { it.paid = true; it.u = now(); }
   persist();
+}
+/* valor digitado no formulário de lançamento do sheet e ainda não enviado */
+function pendingEntry() {
+  const f = $('.entry-form');
+  if (!f || S.sheet?.type !== 'item' || S.sheet.mode !== 'edit') return null;
+  const amount = parseMoney(f.amount.value);
+  return isNaN(amount) || amount === 0 ? null : { amount, date: f.date.value, note: f.note.value.trim() };
+}
+function commitPending(k, it) {
+  const e = pendingEntry(); if (!e) return false;
+  addEntry(k, it, { ...e, date: e.date || defaultDate(k, it) });
+  const f = $('.entry-form'); f.amount.value = ''; f.note.value = '';
+  return true;
 }
 function sourceMonth(k) {
   for (let i = 1; i <= 24; i++) { const p = addMonths(k, -i); if (items(p).length) return p; }
@@ -218,10 +232,10 @@ function clearItems(keys) {
 /* ───────────────────────── estado de UI ───────────────────────── */
 const S = { key: curKey(), tab: 'e', sheet: null, editing: false, dirty: false, sync: { status: 'off', at: null, err: null } };
 
-function toast(msg, { undo, ms = 6000 } = {}) {
+function toast(msg, { undo, label = 'Desfazer', ms = 6000 } = {}) {
   const el = document.createElement('div');
   el.className = 'toast';
-  el.innerHTML = `<span>${esc(msg)}</span>${undo ? '<button type="button">Desfazer</button>' : ''}`;
+  el.innerHTML = `<span>${esc(msg)}</span>${undo ? `<button type="button">${esc(label)}</button>` : ''}`;
   if (undo) el.querySelector('button').onclick = () => { undo(); el.remove(); };
   $('#toasts').append(el);
   setTimeout(() => el.remove(), ms);
@@ -397,7 +411,11 @@ function editPlanned(id) {
 }
 
 /* ───────────────────────── sheet: conta / configurações ───────────────────────── */
-function closeSheet() { if (S.sheet?.type === 'settings' && sbEnabled && !session) { try { localStorage.setItem(KEY_SKIP, '1'); } catch (e) { /* ignore */ } } S.sheet = null; $('#sheet-root').innerHTML = ''; document.body.style.overflow = ''; if (S.dirty) render(); }
+function closeSheet() {
+  if (S.sheet?.type === 'settings' && sbEnabled && !session) { try { localStorage.setItem(KEY_SKIP, '1'); } catch (e) { /* ignore */ } }
+  const pend = pendingEntry(), sid = S.sheet?.id, key = S.key;
+  if (pend) toast(`Valor ${money(pend.amount)} não foi lançado`, { label: 'Lançar', ms: 9000, undo: () => { const it = findItem(key, sid); if (it) { addEntry(key, it, { ...pend, date: pend.date || defaultDate(key, it) }); render(); } } });
+  S.sheet = null; $('#sheet-root').innerHTML = ''; document.body.style.overflow = ''; if (S.dirty) render(); }
 function openSheet(sh) { S.sheet = sh; renderSheet(); document.body.style.overflow = 'hidden'; }
 
 function summaryHTML(it) {
@@ -447,7 +465,7 @@ function renderSheet() {
       </form><div id="sh-entries">${entriesHTML(it)}</div></div>`}
     <div class="sh-sec"><h3>Detalhes</h3>${detailsHTML(it, isNew)}</div>
     <div class="sh-foot">${isNew ? '<button class="btn" data-act="close">Cancelar</button><div class="right"><button class="btn" data-act="save-more">Salvar e adicionar outra</button><button class="btn primary" data-act="save">Salvar</button></div>'
-      : '<button class="btn danger" data-act="del-item">Excluir conta</button><button class="btn primary" data-act="close">Concluir</button>'}</div>
+      : '<button class="btn danger" data-act="del-item">Excluir conta</button><button class="btn primary" data-act="done">Concluir</button>'}</div>
   </div></div>`;
   if (isNew) setTimeout(() => $('#f-name')?.focus(), 30); else if (!sh.noFocus) setTimeout(() => $('.entry-form input[name=amount]')?.focus(), 30);
 }
@@ -636,16 +654,25 @@ document.addEventListener('click', async e => {
     case 'plan': editPlanned(el.dataset.plan); break;
     case 'check': {
       const it = findItem(k, id); if (!it) break;
-      setPaid(k, it, !it.paid); render();
-      if (S.sheet?.id === id) refreshSheetParts(it);
+      const inSheet = S.sheet?.id === id;
+      if (!it.paid && inSheet && commitPending(k, it)) { // marcou pago com valor digitado: lança o valor e conta no total
+        if (!it.paid) { it.paid = true; it.u = now(); persist(); }
+      } else if (!it.paid && it.planned <= 0 && !entriesOf(it).length) { // sem orçado e sem valor: pede o valor em vez de marcar R$ 0
+        if (inSheet) $('.entry-form input[name=amount]')?.focus(); else openSheet({ type: 'item', mode: 'edit', id });
+        toast('Digite o valor pago e toque em “Lançar”.', { ms: 4000 });
+        break;
+      } else setPaid(k, it, !it.paid);
+      render();
+      if (inSheet) refreshSheetParts(it);
       break;
     }
     case 'open': { const it = findItem(k, id); if (it) openSheet({ type: 'item', mode: 'edit', id }); break; }
     case 'new': { const kind = el.dataset.kind || S.tab; openSheet({ type: 'item', mode: 'new', draft: { kind, name: '', cat: kind === 'e' ? 'moradia' : null, planned: 0, day: null } }); break; }
     case 'close': closeSheet(); break;
+    case 'done': { const it = findItem(k, S.sheet?.id); if (it) commitPending(k, it); closeSheet(); render(); break; }
     case 'save': saveNew(false); break;
     case 'save-more': saveNew(true); break;
-    case 'del-item': { const sid = S.sheet.id; closeSheet(); delItem(k, sid); render(); break; }
+    case 'del-item': { const sid = S.sheet.id; const f = $('.entry-form'); if (f) f.amount.value = ''; closeSheet(); delItem(k, sid); render(); break; }
     case 'del-entry': {
       const it = findItem(k, S.sheet?.id); const en = it?.entries.find(x => x.id === el.dataset.eid);
       if (en) { en.del = true; en.u = now(); persist(); refreshSheetParts(it); render(); }
