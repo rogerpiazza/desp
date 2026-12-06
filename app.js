@@ -177,6 +177,22 @@ function delItem(k, id) {
   it.del = true; it.u = now(); ensureMonth(k).started = true; persist();
   toast('Conta excluída', { undo: () => { it.del = false; it.u = now(); persist(); render(); } });
 }
+/* conta marcada como paga/recebida só com o lançamento automático (= orçado): se o orçado muda, o realizado acompanha */
+function followPlanned(it) {
+  const live = entriesOf(it);
+  if (!it.paid || !live.length || !live.every(e => e.auto)) return false;
+  if (it.planned <= 0) { for (const e of live) { e.del = true; e.u = now(); } return true; }
+  if (live.length === 1 && live[0].amount === it.planned) return false;
+  const [first, ...rest] = live;
+  first.amount = it.planned; first.u = now();
+  for (const e of rest) { e.del = true; e.u = now(); }
+  return true;
+}
+function reconcileAuto(d) {
+  let changed = false;
+  for (const m of Object.values(d.months)) for (const it of m.items) if (!it.del && followPlanned(it)) changed = true;
+  return changed;
+}
 function setPaid(k, it, v) {
   it.paid = v; it.u = now();
   if (v) {
@@ -284,10 +300,12 @@ function statsHTML(t) {
 function rowHTML(it, k) {
   const inc = it.kind === 'i';
   const a = actual(it), n = entriesOf(it).length, st = dueInfo(it, k);
-  const chip = st.t === 'none' ? '' : `<span class="chip ${st.t === 'pending' ? '' : st.t}">${esc(st.label)}</span>`;
+  const partial = inc && it.paid && a > 0 && a < it.planned;
+  const chip = partial ? '<span class="chip soon">Recebido parcial</span>' : st.t === 'none' ? '' : `<span class="chip ${st.t === 'pending' ? '' : st.t}">${esc(st.label)}</span>`;
   const extra = st.t === 'paid' && it.day ? `<span>dia ${it.day}</span>` : '';
   let diff = '—', dcls = '';
-  if (a !== 0 || it.paid) {
+  if (inc && a === 0 && !it.paid && it.planned > 0) diff = money(it.planned);
+  else if (a !== 0 || it.paid) {
     const r = it.planned - a;
     if (inc) { diff = r < 0 ? `+${money(-r)}` : money(r); dcls = r < 0 ? 'pos' : ''; }
     else { diff = money(r); dcls = r < 0 ? 'neg' : 'pos'; }
@@ -389,7 +407,7 @@ function editPlanned(id) {
     if (done) return; done = true; S.editing = false;
     if (commit) {
       const c = parseMoney(inp.value || '0'), cur = findItem(S.key, id);
-      if (cur && !isNaN(c) && Math.max(c, 0) !== cur.planned) { cur.planned = Math.max(c, 0); cur.u = now(); persist(); }
+      if (cur && !isNaN(c) && Math.max(c, 0) !== cur.planned) { cur.planned = Math.max(c, 0); cur.u = now(); followPlanned(cur); persist(); }
     }
     if (lazy) { // blur por clique em outro botão: re-renderiza só depois do clique, senão ele se perde
       const go = () => { clearTimeout(t); render(); };
@@ -423,6 +441,7 @@ function summaryHTML(it) {
   const rl = inc ? (r < 0 ? 'Recebido a mais' : 'A receber') : (r < 0 ? 'Acima do orçado' : 'Disponível');
   return `<div class="three"><div><span class="lbl">${inc ? 'Recebido' : 'Realizado'}</span><b>${money(a)}</b></div><div><span class="lbl">Orçado</span><b>${money(it.planned)}</b></div><div><span class="lbl">${rl}</span><b class="${inc ? (r < 0 ? 'pos' : '') : (r < 0 ? 'neg' : 'pos')}">${money(Math.abs(r))}</b></div></div>
     ${bar(pct(a, it.planned), !inc && a > it.planned && it.planned > 0 ? 'over' : '')}
+    ${inc && a > 0 && r > 0 ? `<button class="btn wide" data-act="rest" style="margin-top:10px">Lançar o restante (${money(r)})</button>` : ''}
     <button class="btn wide ${it.paid ? 'paid' : ''}" data-act="check" data-id="${it.id}">${I.check}${it.paid ? (inc ? 'Recebido' : 'Pago') + ' · desmarcar' : (inc ? 'Marcar como recebido' : 'Marcar como pago')}</button>`;
 }
 function entriesHTML(it) {
@@ -593,8 +612,8 @@ async function syncOnce() {
     if (!r.ok) throw httpErr(r);
     const row = (await r.json())[0] || null;
     const remote = row ? normalize(row.data) : null;
-    const merged = remote ? mergeDocs(doc, remote) : doc, mStr = canon(merged);
-    if (mStr !== canon(doc)) { doc = merged; saveLocal(); render(); }
+    const merged = remote ? mergeDocs(doc, remote) : doc, fixed = reconcileAuto(merged), mStr = canon(merged);
+    if (fixed || mStr !== canon(doc)) { doc = merged; saveLocal(); render(); }
     if (row && mStr === canon(remote)) return;
     const data = JSON.parse(mStr), rep = { Prefer: 'return=representation' };
     const w = row
@@ -695,6 +714,12 @@ document.addEventListener('click', async e => {
       toast(`${hit.length} ${hit.length === 1 ? 'item apagado' : 'itens apagados'}`, { undo: () => { for (const it of hit) { it.del = false; it.u = now(); } persist(); render(); if (S.sheet?.type === 'settings') $('#sheet-root').innerHTML = settingsHTML(); }, ms: 10000 });
       break;
     }
+    case 'rest': {
+      const it = findItem(k, S.sheet?.id); if (!it) break;
+      const r = it.planned - entriesOf(it).filter(e => !e.auto).reduce((t, e) => t + e.amount, 0);
+      if (r > 0) { addEntry(k, it, { amount: r, date: defaultDate(k, it), note: 'Restante' }); refreshSheetParts(it); render(); }
+      break;
+    }
     case 'blank': ensureMonth(k).started = true; persist(); render(); break;
     case 'settings': openSheet({ type: 'settings' }); break;
     case 'sync-now': syncNow(); break;
@@ -761,7 +786,7 @@ document.addEventListener('change', e => {
     if (d.catPending || !d.name) { if (!d.name) t.value = it.name; return; }
     const madeCat = it.kind === 'e' && $('[data-f=cat]').value === '__new';
     Object.assign(it, { name: d.name, planned: d.planned, day: d.day }); if (it.kind === 'e') it.cat = d.cat;
-    it.u = now(); persist(); refreshSheetParts(it); render();
+    it.u = now(); followPlanned(it); persist(); refreshSheetParts(it); render();
     if (t.dataset.f === 'planned') t.value = d.planned ? toInput(d.planned) : '';
     if (madeCat) { S.sheet.noFocus = true; renderSheet(); }
   }
@@ -775,6 +800,7 @@ document.addEventListener('keydown', e => {
 /* ───────────────────────── boot ───────────────────────── */
 function boot() {
   try { localStorage.removeItem('desp:sync:v1'); } catch (e) { /* legado (Gist) */ }
+  if (reconcileAuto(doc)) saveLocal();
   render();
   syncNow();
   if (sbEnabled && !session && !localStorage.getItem(KEY_SKIP)) setTimeout(() => !S.sheet && openSheet({ type: 'settings' }), 350);
